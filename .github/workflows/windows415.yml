@@ -1,0 +1,24 @@
+name: Windows installer smoke test
+on: workflow_dispatch
+permissions: {}
+jobs:
+  silent-install:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Download and verify release on clean Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'setup415.exe'
+          Invoke-WebRequest 'https://github.com/Praginii/BhavyaGPS-Releases/releases/download/v4.1.5/BhavyaGPS_Setup_v4.1.5_SelfSigned.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'D29AF5F763E3A046C181F6CC305A843A7429D2B5AB1174CBB4C82EE024CCD8E1') { throw 'Unexpected installer hash' }
+          Write-Output "Verified v4.1.5 on Windows build $([Environment]::OSVersion.Version)"
+          $log = Join-Path $env:RUNNER_TEMP 'setup.log'
+          $process = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$log" -WindowStyle Hidden -PassThru -Wait
+          Write-Output "Installer exit code $($process.ExitCode)"
+          if (Test-Path $log) {
+            Select-String -Path $log -Pattern 'Run setup interactively|PrepareToInstall|Driver detection failed|exit code|restart required' | ForEach-Object { Write-Output $_.Line }
+          }
+          if ($process.ExitCode -ne 0) {throw 'Silent setup did not complete'}
+          if (!(Test-Path "$env:ProgramFiles\Bhavya GPS\BhavyaGPS.exe")) {throw 'Missing application binary'}
