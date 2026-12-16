@@ -1,0 +1,39 @@
+name: Windows upgrade and data preservation
+on: workflow_dispatch
+permissions: {}
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Verify upgrade on a disposable installation fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup=Join-Path $env:RUNNER_TEMP 'update415.exe'
+          Invoke-WebRequest 'https://github.com/Praginii/BhavyaGPS-Releases/releases/download/v4.1.5/BhavyaGPS_Update_v4.1.5_x64.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'EAE0DE7F4C19B11824A755662D7443A5973565863A21378E85BF4FD7024A6799') {throw 'Bad download'}
+          $install=Join-Path ${env:ProgramFiles(x86)} 'Bhavya GPS'
+          $app=Join-Path $install 'BhavyaGPS.exe'
+          $data=Join-Path $env:APPDATA 'BhavyaGPS'
+          if ((Test-Path $install) -or (Test-Path $data)) { throw 'Not a clean runner' }
+          $args415='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $p=Start-Process -FilePath $setup -ArgumentList $args415 -PassThru -Wait -WindowStyle Hidden
+          if ($p.ExitCode -ne 7 -or (Test-Path $app)) {throw "Unexpected fresh install result $($p.ExitCode)"}
+          Write-Output 'Missing installation safely rejected'
+          New-Item -ItemType Directory -Path $install,$data -Force | Out-Null
+          Copy-Item "$env:windir\System32\whoami.exe" $app
+          $files=@('license.dat','sys_inf.dat','machine_id.dat','config.json','cash.db') | ForEach-Object { Join-Path $data $_ }
+          $files+=Join-Path $install 'user-data.dat'
+          foreach($file in $files) {Set-Content -LiteralPath $file -Value ([guid]::NewGuid().ToString())}
+          $before=(Get-FileHash -LiteralPath $files).Hash -join ','
+          $roots=(Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\TrustedPublisher).Thumbprint | Sort-Object
+          foreach($pass in 1,2) {
+            $p=Start-Process -FilePath $setup -ArgumentList $args415 -PassThru -Wait -WindowStyle Hidden
+            if ($p.ExitCode -ne 0) {throw "Installation failed $($p.ExitCode)"}
+            if ((Get-FileHash $app).Hash -ne 'B9685430E9EB6C16DB5B0D961E3F3B1A2D48D7A62A66CA52940B3173F94D9E7D') {throw 'Wrong app binary'}
+            if (((Get-FileHash -LiteralPath $files).Hash -join ',') -ne $before) {throw 'Data changed'}
+            $after=(Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\TrustedPublisher).Thumbprint | Sort-Object
+            if (Compare-Object $roots $after) {throw 'Certificate stores changed'}
+            Write-Output "PASS upgrade $pass, app hash, all data files and certificate stores unchanged except for application binary"
+          }
