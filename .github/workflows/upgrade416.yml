@@ -1,0 +1,60 @@
+name: Verify v4.1.6 full setup and upgrade
+on: workflow_dispatch
+permissions: {}
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, upgrade]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Validate installer, application files and user data
+        shell: pwsh
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          $ErrorActionPreference='Stop'
+          function Get-VerifiedPackage($version,$name,$expected) {
+            $file=Join-Path $env:RUNNER_TEMP $name
+            Invoke-WebRequest "https://github.com/Praginii/BhavyaGPS-Releases/releases/download/v$version/$name" -OutFile $file
+            if ((Get-FileHash $file).Hash -ne $expected) {throw "Bad download $name"}
+            return $file
+          }
+          $install=Join-Path ${env:ProgramFiles(x86)} 'Bhavya GPS'
+          $app=Join-Path $install 'BhavyaGPS.exe'
+          $data=Join-Path $env:APPDATA 'BhavyaGPS'
+          if ((Test-Path $install) -or (Test-Path $data)) {throw 'Not a clean runner'}
+          $flags='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $roots=(Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\TrustedPublisher).Thumbprint | Sort-Object
+          $files=@()
+          if ($env:MODE -eq 'fresh') {
+            $exe=Get-VerifiedPackage '4.1.6' 'BhavyaGPS_Setup_v4.1.6_SelfSigned.exe' 'EA9AEB277C7CBDEDF98F1188B5945CEF8504D0C7C9A26CC83A5F7C3CC8FADE4B'
+            $check=Start-Process -FilePath $exe -ArgumentList $flags -PassThru -Wait -WindowStyle Hidden
+            if ($check.ExitCode -ne 7 -or (Test-Path $app)) {throw 'Driver approval check failed'}
+            Write-Output 'PASS silent driver installation blocked without approval'
+            $flags+=' /SKIPDRIVER=1'
+          } else {
+            $exe=Get-VerifiedPackage '4.1.6' 'BhavyaGPS_Update_v4.1.6_x64.exe' 'C6CBC9FAA116241290DCA69E66275CA122F212E96DEB7CB604FF223D9A57FEB4'
+            $check=Start-Process -FilePath $exe -ArgumentList $flags -PassThru -Wait -WindowStyle Hidden
+            if ($check.ExitCode -ne 7 -or (Test-Path $app)) {throw 'Fresh install guard failed'}
+            New-Item -ItemType Directory -Path $install,$data -Force | Out-Null
+            Copy-Item "$env:windir\System32\whoami.exe" $app
+            $prior=Get-VerifiedPackage '4.1.5' 'BhavyaGPS_Update_v4.1.5_x64.exe' 'EAE0DE7F4C19B11824A755662D7443A5973565863A21378E85BF4FD7024A6799'
+            $old=Start-Process -FilePath $prior -ArgumentList $flags -PassThru -Wait -WindowStyle Hidden
+            if ($old.ExitCode -ne 0 -or (Get-FileHash $app).Hash -ne 'B9685430E9EB6C16DB5B0D961E3F3B1A2D48D7A62A66CA52940B3173F94D9E7D') {throw '4.1.5 baseline failed'}
+            $files=@('license.dat','sys_inf.dat','machine_id.dat','config.json','cash.db') | ForEach-Object { Join-Path $data $_ }
+            $files+=Join-Path $install 'user-data.dat'
+            foreach($file in $files) {Set-Content -LiteralPath $file -Value ([guid]::NewGuid().ToString())}
+            $before=(Get-FileHash -LiteralPath $files).Hash -join ','
+          }
+          foreach($pass in 1,2) {
+            $result=Start-Process -FilePath $exe -ArgumentList $flags -PassThru -Wait -WindowStyle Hidden
+            if ($result.ExitCode -ne 0) {throw "Installation failed $($result.ExitCode)"}
+            if ((Get-FileHash $app).Hash -ne '863D5362826BBCC3A154FFF53027539F5C7F2D7166014E03349B42FA0BC5AD57') {throw 'Unexpected installed binary'}
+            if ($files.Count -and ((Get-FileHash -LiteralPath $files).Hash -join ',') -ne $before) {throw 'User data changed'}
+            $after=(Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\TrustedPublisher).Thumbprint | Sort-Object
+            if (Compare-Object $roots $after) {throw 'Certificate stores changed'}
+            Write-Output "PASS $env:MODE $pass with expected app hash, data and certificate stores"
+          }
